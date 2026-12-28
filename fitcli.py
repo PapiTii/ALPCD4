@@ -290,7 +290,12 @@ def search(
     """b) Pesquisa exercícios por músculo e/ou categoria."""
     filtros = filtro_de(termo)
     if categoria:
-        filtros.update(filtro_de(categoria))
+        extra = filtro_de(categoria)
+        if "category" not in extra:
+            raise typer.BadParameter(f"'{categoria}' é um músculo; no -c é preciso uma categoria.")
+        if "category" in filtros:  # senão a segunda categoria apagava a primeira
+            raise typer.BadParameter(f"'{termo}' já é uma categoria; com -c use um músculo (ex.: biceps -c arms).")
+        filtros.update(extra)
     resultado = []
     for ex in exercicios(filtros, n):
         resultado.append(resumo(ex))
@@ -302,7 +307,14 @@ def search(
 @app.command("type")
 def tipo(exercise_id: int = typer.Argument(..., help="O id do exercício (ver no 'top' ou no 'search')")):
     """c) Tipo de esforço de um exercício: compound, isolated, cardio ou other."""
-    ex = pedido(f"exerciseinfo/{exercise_id}/")
+    encontrados = pedido("exerciseinfo/", {"id": exercise_id})["results"]
+    if len(encontrados) > 0:
+        ex = encontrados[0]
+    else:
+        # não há exercício com este id: pode ser o id de uma tradução
+        # (o 192 do enunciado é a tradução "Bench Press" do exercício 73)
+        traducao = pedido(f"exercise-translation/{exercise_id}/")  # 404 se também não existir
+        ex = pedido(f"exerciseinfo/{traducao['exercise']}/")
     if traducao_inglesa(ex) is None:
         typer.echo("Este exercício não tem versão em inglês.", err=True)
         raise typer.Exit(1)
