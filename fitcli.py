@@ -8,6 +8,7 @@ Uso:
     python fitcli.py grupos              (extra: músculos e categorias válidos)
     python fitcli.py type 91
     python fitcli.py equipment chest
+    python fitcli.py workout biceps,back compound 5
 """
 
 import html
@@ -318,6 +319,38 @@ def equipment(categoria: str = typer.Argument(..., help="Categoria (abs, arms, b
     for ex in exercicios(filtros):
         textos.append(limpar_html(traducao_inglesa(ex)["description"]))
     escrever_json(contar_equipamento(textos))
+
+
+@app.command()
+def workout(
+    lista: str = typer.Argument(..., help="Músculos ou categorias separados por vírgula (ex.: biceps,back)"),
+    esforco: str = typer.Argument("any", help="compound, isolated ou any"),
+    n: int = typer.Argument(5, min=1, help="Máximo de exercícios por grupo"),
+):
+    """e) Plano de treino: junta o search (b) e o type (c), com o equipamento de cada exercício."""
+    esforco = esforco.lower()
+    if esforco not in ["compound", "isolated", "any"]:  # testa-se antes de fazer pedidos à API
+        raise typer.BadParameter("O esforço tem de ser compound, isolated ou any.")
+
+    plano = {}
+    for grupo in lista.split(","):
+        grupo = grupo.strip()
+        if grupo == "":
+            continue
+        escolhidos = []
+        for ex in exercicios(filtro_de(grupo)):
+            t = tipo_esforco(ex)
+            if esforco == "any" or t == esforco:
+                linha = resumo(ex)
+                linha["type"] = t
+                escolhidos.append(linha)
+            if len(escolhidos) == n:
+                break
+        if len(escolhidos) == 0:  # vai para o stderr, para não estragar o JSON
+            typer.echo(f"Sem resultados para '{grupo}'.", err=True)
+        plano[grupo] = escolhidos
+
+    escrever_json(plano)
 
 
 @app.command()
