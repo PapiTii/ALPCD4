@@ -9,8 +9,10 @@ Uso:
     python fitcli.py type 91
     python fitcli.py equipment chest
     python fitcli.py workout biceps,back compound 5
+    python fitcli.py workout chest,shoulders isolated 3 --csv treino.csv
 """
 
+import csv
 import html
 import json
 import re
@@ -338,8 +340,9 @@ def workout(
     lista: str = typer.Argument(..., help="Músculos ou categorias separados por vírgula (ex.: biceps,back)"),
     esforco: str = typer.Argument("any", help="compound, isolated ou any"),
     n: int = typer.Argument(5, min=1, help="Máximo de exercícios por grupo"),
+    csv_saida: str = typer.Option(None, "--csv", help="Exportar o plano para este ficheiro CSV"),
 ):
-    """e) Plano de treino: junta o search (b) e o type (c), com o equipamento de cada exercício."""
+    """e) Plano de treino: junta o search, o type e o equipment."""
     esforco = esforco.lower()
     if esforco not in ["compound", "isolated", "any"]:  # testa-se antes de fazer pedidos à API
         raise typer.BadParameter("O esforço tem de ser compound, isolated ou any.")
@@ -362,7 +365,20 @@ def workout(
             typer.echo(f"Sem resultados para '{grupo}'.", err=True)
         plano[grupo] = escolhidos
 
-    escrever_json(plano)
+    if csv_saida:
+        linhas = 0
+        # utf-8-sig e ";" para o Excel em português abrir bem os acentos e as colunas
+        with open(csv_saida, "w", newline="", encoding="utf-8-sig") as f:
+            w = csv.writer(f, delimiter=";")
+            w.writerow(["group", "id", "name", "type", "category", "equipment", "muscles"])
+            for grupo in plano:
+                for e in plano[grupo]:
+                    w.writerow([grupo, e["id"], e["name"], e["type"], e["category"],
+                                ", ".join(e["equipment"]), ", ".join(e["muscles"])])
+                    linhas += 1
+        typer.echo(f"Ficheiro exportado: {csv_saida} ({linhas} registos)")
+    else:
+        escrever_json(plano)
 
 
 @app.command()
