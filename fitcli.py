@@ -1,6 +1,7 @@
 """fitcli - CLI para explorar a API wger (Workout Manager).
 
 TP1 de ALPCD 2026/27, com os módulos requests, re e typer.
+TP2: web scraping do strengthlevel.com com beautifulsoup4, ligado aos dados da wger.
 
 Uso:
     python fitcli.py top 10
@@ -10,6 +11,7 @@ Uso:
     python fitcli.py equipment chest
     python fitcli.py workout biceps,back compound 5
     python fitcli.py workout chest,shoulders isolated 3 --csv treino.csv
+    python fitcli.py indice                    (TP2 a)
 """
 
 import csv
@@ -17,9 +19,12 @@ import html
 import json
 import re
 import sys
+import time
+import urllib.robotparser
 
 import requests
 import typer
+from bs4 import BeautifulSoup
 
 
 # ---------------------------------------------------------------------------
@@ -267,7 +272,108 @@ def contar_equipamento(textos):
 
 
 # ---------------------------------------------------------------------------
-# 6. Comandos da CLI
+# 6. Plano de treino (alínea e do TP1, também usado no TP2)
+# ---------------------------------------------------------------------------
+
+def plano_treino(lista, esforco, n):
+    """{grupo: [exercícios]} com até n exercícios do esforço pedido em cada grupo."""
+    plano = {}
+    for grupo in lista.split(","):
+        grupo = grupo.strip()
+        if grupo == "":
+            continue
+        escolhidos = []
+        for ex in exercicios(filtro_de(grupo)):
+            t = tipo_esforco(ex)
+            if esforco == "any" or t == esforco:
+                linha = resumo(ex)
+                linha["type"] = t
+                escolhidos.append(linha)
+            if len(escolhidos) == n:
+                break
+        if len(escolhidos) == 0:  # vai para o stderr, para não estragar o JSON
+            typer.echo(f"Sem resultados para '{grupo}'.", err=True)
+        plano[grupo] = escolhidos
+    return plano
+
+
+# ---------------------------------------------------------------------------
+# 7. TP2: web scraping do strengthlevel.com
+# ---------------------------------------------------------------------------
+
+SITE = "https://strengthlevel.com"
+NIVEIS = ["Beginner", "Novice", "Intermediate", "Advanced", "Elite"]
+CABECALHOS_SITE = {"User-Agent": "fitcli/2.0 (TP2 ALPCD - Universidade do Minho)"}
+FICHEIRO_CACHE = "cache_strengthlevel.json"
+
+
+def pode_ler(url):
+    """Vê no robots.txt do site se os bots podem ler este endereço."""
+    rp = urllib.robotparser.RobotFileParser()
+    rp.set_url(SITE + "/robots.txt")
+    rp.read()
+    return rp.can_fetch("*", url)
+
+
+def pagina(caminho):
+    """Descarrega uma página do site e devolve o soup (parser lxml).
+
+    Boas práticas do enunciado: User-Agent identificativo, raise_for_status()
+    e 1 segundo de pausa antes de cada pedido.
+    """
+    url = SITE + caminho
+    time.sleep(1)
+    try:
+        r = requests.get(url, headers=CABECALHOS_SITE, timeout=20)
+        r.raise_for_status()  # um 404 ou 500 passa a exceção
+    except requests.RequestException as erro:
+        typer.echo(f"Erro ao abrir {url}: {erro}", err=True)
+        raise typer.Exit(1)
+    return BeautifulSoup(r.text, "lxml")
+
+
+def scrape_index():
+    """a) Índice de exercícios: lista de {slug, name, equipment}.
+
+    Na página principal há um <div class="content"> com um <h3> por equipamento
+    (Barbell, Bodyweight, Dumbbell, Machine, Cable) e, a seguir a cada um, uma
+    lista <ul> com uma ligação por exercício.
+    """
+    if not pode_ler(SITE + "/strength-standards"):
+        typer.echo("O robots.txt do site não deixa ler esta página.", err=True)
+        raise typer.Exit(1)
+    soup = pagina("/strength-standards")
+    lista = []
+    for bloco in soup.find_all("div", class_="content"):
+        titulos = bloco.find_all("h3")
+        listas = bloco.find_all("ul")
+        if len(titulos) == 0 or len(titulos) != len(listas):
+            continue  # outros blocos da página (rodapé...)
+        for i in range(len(titulos)):
+            equipamento = titulos[i].text.strip()
+            for a in listas[i].find_all("a", href=True):
+                m = re.fullmatch(r"/strength-standards/([a-z0-9-]+)", a["href"])
+                if m:
+                    lista.append({"slug": m.group(1), "name": a.text.strip(), "equipment": equipamento})
+    return lista
+
+
+def ler_cache():
+    """A cache guarda o índice e as páginas já lidas, para não repetir pedidos ao site."""
+    try:
+        with open(FICHEIRO_CACHE, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {"index": [], "standards": {}}
+
+
+def gravar_cache(cache):
+    with open(FICHEIRO_CACHE, "w", encoding="utf-8") as f:
+        json.dump(cache, f, ensure_ascii=False, indent=1)
+
+
+# ---------------------------------------------------------------------------
+# 8. Comandos da CLI
 # ---------------------------------------------------------------------------
 
 def escrever_json(dados):
@@ -347,23 +453,7 @@ def workout(
     if esforco not in ["compound", "isolated", "any"]:  # testa-se antes de fazer pedidos à API
         raise typer.BadParameter("O esforço tem de ser compound, isolated ou any.")
 
-    plano = {}
-    for grupo in lista.split(","):
-        grupo = grupo.strip()
-        if grupo == "":
-            continue
-        escolhidos = []
-        for ex in exercicios(filtro_de(grupo)):
-            t = tipo_esforco(ex)
-            if esforco == "any" or t == esforco:
-                linha = resumo(ex)
-                linha["type"] = t
-                escolhidos.append(linha)
-            if len(escolhidos) == n:
-                break
-        if len(escolhidos) == 0:  # vai para o stderr, para não estragar o JSON
-            typer.echo(f"Sem resultados para '{grupo}'.", err=True)
-        plano[grupo] = escolhidos
+    plano = plano_treino(lista, esforco, n)
 
     if csv_saida:
         linhas = 0
@@ -379,6 +469,23 @@ def workout(
         typer.echo(f"Ficheiro exportado: {csv_saida} ({linhas} registos)")
     else:
         escrever_json(plano)
+
+
+@app.command()
+def indice(equipamento: str = typer.Option(None, "--equipment", "-e", help="Só um tipo: barbell, bodyweight, dumbbell, machine ou cable")):
+    """TP2 a) Índice de exercícios do strengthlevel.com (slug, name, equipment)."""
+    cache = ler_cache()
+    if not cache["index"]:
+        cache["index"] = scrape_index()
+        gravar_cache(cache)
+    resultado = []
+    for item in cache["index"]:
+        if equipamento is None or item["equipment"].lower() == equipamento.lower():
+            resultado.append(item)
+    if len(resultado) == 0:
+        typer.echo(f"Não há exercícios com o equipamento '{equipamento}'.", err=True)
+    escrever_json(resultado)
+    typer.echo(f"{len(resultado)} exercícios", err=True)
 
 
 @app.command()
